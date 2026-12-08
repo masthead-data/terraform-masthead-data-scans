@@ -8,8 +8,8 @@ terraform {
     }
     masthead = {
       source = "masthead-data/masthead"
-      # The version that adds masthead_data_scan.
-      version = ">= 0.4.0"
+      # 0.4.1: creating a masthead_data_scan waits while its table has no rows.
+      version = ">= 0.4.1"
     }
   }
 }

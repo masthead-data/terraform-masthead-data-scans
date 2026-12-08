@@ -47,8 +47,11 @@ resource "google_bigquery_job" "backfill" {
 }
 
 # The google provider returns as soon as BigQuery accepts the backfill job, not when it finishes. Masthead creates
-# a scan only on a table with rows, so wait for the job before creating the scan and the scheduled query (which runs
-# right away when it's created). Needs the bq CLI (Google Cloud CLI) where Terraform runs.
+# a scan only on a table with rows, so wait for the job before creating the scan and the scheduled query. The
+# scheduled query runs right away when it's created and recomputes periods that the backfill also writes, so it must
+# not run before the backfill is done. Needs the bq CLI (Google Cloud CLI) where Terraform runs, signed in as the
+# identity Terraform uses: the job belongs to that identity, and bq can't read another identity's job without
+# bigquery.jobs.get on the project.
 resource "terraform_data" "backfill_done" {
   triggers_replace = [google_bigquery_job.backfill.job_id]
 

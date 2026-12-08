@@ -26,8 +26,12 @@ run "daily_breakdown_inside_table" {
     error_message = "backfill should start 14 days back, what Masthead reads on its first run"
   }
   assert {
-    condition     = strcontains(output.backfill_sql, "TIMESTAMP_SUB(TIMESTAMP_TRUNC(CURRENT_TIMESTAMP(), DAY), INTERVAL 72 HOUR)")
-    error_message = "backfill should stop where the refresh window (3 days) starts"
+    condition     = strcontains(output.backfill_sql, "< TIMESTAMP_TRUNC(CURRENT_TIMESTAMP(), DAY)") && !strcontains(output.backfill_sql, "INTERVAL 72 HOUR")
+    error_message = "backfill should write the refresh window (3 days) too, up to the current day"
+  }
+  assert {
+    condition     = strcontains(output.refresh_sql, "CAST(m.`timestamp` AS TIMESTAMP) >= TIMESTAMP_SUB(TIMESTAMP_TRUNC(@run_time, DAY), INTERVAL 72 HOUR)") && strcontains(output.refresh_sql, "CAST(m.`timestamp` AS TIMESTAMP) < TIMESTAMP_TRUNC(@run_time, DAY)")
+    error_message = "refresh should keep only rows inside its window"
   }
   assert {
     condition     = !strcontains(output.refresh_sql, "{{")
@@ -136,8 +140,39 @@ run "refresh_computes_the_due_period" {
     error_message = "offset 2: one day per run, ending 2 days before the run"
   }
   assert {
-    condition     = strcontains(output.backfill_sql, "TIMESTAMP_SUB(TIMESTAMP_TRUNC(TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL 48 HOUR), DAY), INTERVAL 24 HOUR)")
-    error_message = "backfill: same offset, stopping before the refreshed day"
+    condition     = strcontains(output.backfill_sql, "< TIMESTAMP_TRUNC(TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL 48 HOUR), DAY)")
+    error_message = "backfill: same offset, through the refreshed day"
+  }
+  assert {
+    condition     = length(output.errors) == 0 && output.process_delay_hours == 60
+    error_message = "offset 2: Masthead waits 2 more days, 12 + 48 hours: ${join("; ", output.errors)}"
+  }
+}
+
+run "delay_shorter_than_offset" {
+  command = plan
+  variables {
+    spec = merge(yamldecode(file("../../examples/order_items_daily_volume.yaml")), {
+      refresh             = { lookback_periods = 1, offset_periods = 2 }
+      process_delay_hours = 24
+    })
+  }
+
+  assert {
+    condition     = anytrue([for e in output.errors : strcontains(e, "more than 48 with offset_periods 2")])
+    error_message = "a delay that ends before the scheduled query writes the period: an error"
+  }
+}
+
+run "offset_default_delay_over_limit" {
+  command = plan
+  variables {
+    spec = merge(yamldecode(file("../../examples/orders_weekly.yaml")), { refresh = { offset_periods = 1 } })
+  }
+
+  assert {
+    condition     = anytrue([for e in output.errors : strcontains(e, "got 192 (the default: 24 plus offset_periods x 168)")])
+    error_message = "weekly offset 1: the default delay is over 168 hours"
   }
 }
 
@@ -148,20 +183,6 @@ run "weekly_scan_on_mondays" {
   assert {
     condition     = length(output.errors) == 0 && output.masthead_enabled && output.masthead_cron == "0 0 * * MON"
     error_message = "weekly: valid, Masthead scan with Monday periods"
-  }
-}
-
-run "backfill_longer_than_lookback" {
-  command = plan
-  variables {
-    spec = merge(yamldecode(file("../../examples/order_items_daily_volume.yaml")), {
-      refresh = { lookback_periods = 30, backfill_periods = 30 }
-    })
-  }
-
-  assert {
-    condition     = anytrue([for e in output.errors : strcontains(e, "more than lookback_periods")])
-    error_message = "expected a backfill_periods error"
   }
 }
 
