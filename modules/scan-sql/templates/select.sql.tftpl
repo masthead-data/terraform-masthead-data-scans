@@ -17,7 +17,11 @@ SELECT
   CAST(${sensitivity} AS FLOAT64) AS sensitivity,
   CAST(${severity} AS STRING) AS severity
 FROM metric
+-- only the window's periods: the MERGE matches existing rows from the window start on, so it would insert an older
+-- row again on every run
 WHERE value IS NOT NULL
+  AND CAST(`timestamp` AS TIMESTAMP) >= ${from}
+  AND CAST(`timestamp` AS TIMESTAMP) < ${to}
 %{ else ~}
 WITH metric AS (
 ${metric}
@@ -40,5 +44,9 @@ SELECT
   s.sev AS severity
 FROM metric AS m
 JOIN series AS s ON s.tr = m.table_reference AND s.rn = m.rule_name
+-- only the window's periods: the MERGE matches existing rows from the window start on, so it would insert an older
+-- row again on every run
 WHERE m.value IS NOT NULL
+  AND CAST(m.`timestamp` AS TIMESTAMP) >= ${from}
+  AND CAST(m.`timestamp` AS TIMESTAMP) < ${to}
 %{ endif ~}

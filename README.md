@@ -19,7 +19,7 @@ Per spec:
 | Resource | What it does |
 | --- | --- |
 | A BigQuery scheduled query | On the spec's `refresh.schedule`, as your runner service account: recomputes the last `lookback_periods` closed periods into the scan's table with a `MERGE`, creating the table if it's missing |
-| A one-off BigQuery backfill job | Creates the table and writes the history up to where the scheduled query's window starts (`backfill_periods` back): Masthead creates a scan only on a table that has rows, and analyses a series once it has enough history (see [History](#history)). Terraform waits for it to finish before creating the scheduled query and the scan |
+| A one-off BigQuery backfill job | Creates the table and writes the last `backfill_periods` closed periods, the scheduled query's window included: Masthead creates a scan only on a table that has rows, and analyses a series once it has enough history (see [History](#history)). Terraform waits for it to finish before creating the scheduled query and the scan |
 | A Masthead data scan | Checks the table on the spec's frequency, with its type (learned range or fixed limits), severity and labels |
 
 Each scan table has one row per monitored table, metric (`rule_name`) and period, with the check's settings on every row: `lower_threshold` and `upper_threshold` (fixed limits), `sensitivity` (learned ranges) and `severity`. A changed setting is written to the recomputed periods, and older periods keep the setting they were checked with.
@@ -33,7 +33,7 @@ This configuration doesn't create datasets or manage permissions. You need:
 - **A dataset for the scan tables** (`masthead_dq` by default) in `project`, in the same location as your source tables.
 - **Masthead's read access to it:** BigQuery Data Viewer on that dataset for your Masthead data scan service account (shown in Masthead's settings). Masthead reads only this dataset, never your source tables.
 - **A runner service account** for the scheduled queries, with Data Viewer on the source datasets, Data Editor on the scan dataset and Job User on the project. Whoever applies needs Service Account User on it.
-- **The Google Cloud CLI** (`gcloud` and `bq`) where Terraform runs, signed in: Terraform uses `bq wait` to wait for backfill jobs.
+- **The Google Cloud CLI** (`gcloud` and `bq`) where Terraform runs, signed in as the identity Terraform uses: Terraform uses `bq wait` to wait for backfill jobs, and `bq` can read another identity's job only with `bigquery.jobs.get` on the project (BigQuery Resource Viewer).
 - **A bucket for the Terraform state**, and a **Masthead API token**. To keep the state on your machine instead, delete `backend.tf` and run `terraform init` without `-backend-config`.
 
 ## Writing a scan
@@ -66,7 +66,7 @@ metric:
     UNPIVOT (value FOR metric IN (row_count, revenue))
 ```
 
-`{{from_date}}`/`{{to_date}}` (DATE) and `{{from}}`/`{{to}}` (TIMESTAMP) are the closed periods being computed, end exclusive; always filter the source with them so a run reads only those periods. `table_reference` should be the `project.dataset.table` the metric is about, so an incident names that table.
+`{{from_date}}`/`{{to_date}}` (DATE) and `{{from}}`/`{{to}}` (TIMESTAMP) are the closed periods being computed, end exclusive; always filter the source with them so a run reads only those periods. Rows with a `timestamp` outside those periods are dropped. `table_reference` should be the `project.dataset.table` the metric is about, so an incident names that table.
 
 ### Spec reference
 
@@ -83,9 +83,9 @@ metric:
 | `labels` | No | Labels on the Masthead scan, added to `var.labels` (the spec wins on the same key). Lowercase values only, no emails. `managed_by` is always added |
 | `refresh.schedule` | No | Scheduled query schedule. Defaults per frequency, e.g. `every day 01:00` for `DAILY` |
 | `refresh.lookback_periods` | No | Periods recomputed per run, default 1 |
-| `refresh.offset_periods` | No | Periods a date waits until its data is complete: with 2, each run computes the period two periods back |
+| `refresh.offset_periods` | No | Periods a date waits until its data is complete: with 2, each run computes the period two periods back. Adds as many periods to the default `process_delay_hours` |
 | `refresh.backfill_periods` | No | History written at creation. Defaults to what Masthead reads on its first run; see [History](#history) |
-| `process_delay_hours` | No | Hours after a period closes before Masthead checks it (default 12 for `DAILY`, up to 168) |
+| `process_delay_hours` | No | Hours after a period closes before Masthead checks it, up to 168. Default: 12 for `DAILY` (per frequency), plus `offset_periods` periods. With `offset_periods`, it must be longer than those periods, or Masthead checks a period before the scheduled query writes it |
 | `active` | No | `false` pauses the Masthead scan |
 | `mode: snapshot` | No | For tables without a usable date: each run measures the table as it is and stamps the row with `{{period}}`. History can't be backfilled: the first apply takes one snapshot, and results start after the periods in [History](#history) |
 | `masthead.enabled` | No | `false` deploys the table and scheduled query without the Masthead scan |
@@ -155,7 +155,7 @@ Masthead can export every scan's results to a BigQuery table in its shared datas
 
 ## Good to know
 
-- **The first run fills the last periods.** BigQuery runs a new scheduled query right away, so the backfill leaves the scheduled query's `lookback_periods` to it rather than writing them twice.
+- **The backfill writes the newest periods too.** The scan is created with a row for every period it reads. BigQuery runs a new scheduled query right away and it recomputes the same last periods, so Terraform creates it only after the backfill has finished.
 - **Backfill jobs are immutable.** A changed SQL creates a new job; old ones stay in BigQuery's job history, which is harmless.
 - **Rerunning a backfill** without changing the spec, e.g. after the source data was corrected: `terraform apply -replace='module.scan["<spec file name>"].terraform_data.backfill_key'`. It rewrites the backfill window with a `MERGE`, so it's safe.
 - **Learned ranges on small values.** Masthead's learned range is wide on series that average under 100, so express ratios per 10,000 rows rather than as percent or 0-1, or use fixed limits.

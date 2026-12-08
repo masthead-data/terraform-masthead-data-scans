@@ -72,9 +72,13 @@ locals {
   masthead_enabled = try(local.s.masthead.enabled, true) && local.freq != null
   masthead_cron    = try(local.freq.cron, null)
   masthead_type    = local.thresholds ? "ANALYSIS_WITH_THRESHOLD" : "ANALYSIS"
-  process_delay    = try(local.s.process_delay_hours, try(local.freq.delay, 12))
   active           = try(local.s.active, true)
   severity         = try(local.s.severity, null)
+  # The scheduled query writes a period's row offset_periods after the period closes, so by default Masthead waits
+  # that much longer too. A shorter wait checks the period before its row exists and reports it as missing.
+  offset_hours  = local.offset_periods * local.h
+  default_delay = try(local.freq.delay, 12) + local.offset_hours
+  process_delay = try(local.s.process_delay_hours, local.default_delay)
   # Labels for every scan (var.labels), then the spec's own, then managed_by.
   labels = merge(
     { for k, v in try(var.defaults.labels, {}) : k => tostring(v) },
@@ -92,22 +96,23 @@ locals {
     p.sensitivity == null ? "NULL" : tostring(p.sensitivity), p.severity == null ? "NULL" : "'${p.severity}'")
   ]
 
-  # Window of closed periods, end-exclusive: [start - n periods, start - skip periods), start = start of the
-  # current period (offset_periods back). The backfill stops where the refresh window starts: BigQuery runs a new
-  # scheduled query right away, in parallel with the backfill, and two MERGEs inserting the same periods at once
-  # would both insert them.
+  # Window of closed periods, end-exclusive: [start - n periods, start), start = start of the current period
+  # (offset_periods back). The backfill also writes the refresh window, so the Masthead scan, which is created right
+  # after the backfill, has a row for every period. The two windows overlap, so the scheduled query must not run
+  # while the backfill runs: two MERGEs that insert the same rows at the same time both insert them. The data-scan
+  # module creates the scheduled query only after the backfill job is done.
   shifted = { for k, ts in { refresh = "@run_time", backfill = "CURRENT_TIMESTAMP()" } :
     k => local.offset_periods > 0 ? "TIMESTAMP_SUB(${ts}, INTERVAL ${local.offset_periods * local.h} HOUR)" : ts
   }
   windows = {
-    refresh = { now = local.shifted.refresh, n = local.lookback_periods, skip = 0 }
+    refresh = { now = local.shifted.refresh, n = local.lookback_periods }
     # a snapshot can't measure the past: its backfill is the snapshot the scheduled query would take now, which
     # gives Masthead the rows it needs to create the scan
-    backfill = local.mode == "snapshot" ? { now = "CURRENT_TIMESTAMP()", n = 1, skip = 0 } : { now = local.shifted.backfill, n = local.backfill_periods, skip = local.lookback_periods }
+    backfill = local.mode == "snapshot" ? { now = "CURRENT_TIMESTAMP()", n = 1 } : { now = local.shifted.backfill, n = local.backfill_periods }
   }
   bounds = {
     for k, w in local.windows : k => {
-      to     = w.skip > 0 ? "TIMESTAMP_SUB(${replace(try(local.freq.start, "TS"), "TS", w.now)}, INTERVAL ${w.skip * local.h} HOUR)" : replace(try(local.freq.start, "TS"), "TS", w.now)
+      to     = replace(try(local.freq.start, "TS"), "TS", w.now)
       from   = "TIMESTAMP_SUB(${replace(try(local.freq.start, "TS"), "TS", w.now)}, INTERVAL ${w.n * local.h} HOUR)"
       period = "TIMESTAMP_SUB(${replace(try(local.freq.start, "TS"), "TS", w.now)}, INTERVAL ${local.h} HOUR)"
     }
@@ -158,8 +163,8 @@ locals {
     local.mode == "snapshot" && !strcontains(local.sql, "{{period}}") ? "metric.sql: snapshot scans stamp rows with {{period}}" : "",
     local.mode == "periodic" && local.backfill_periods < local.min_points ? "refresh.backfill_periods: Masthead's first analysis needs ${local.min_points} periods of history" : "",
     local.has_series && local.series_count == 0 ? "series: needs table_references and rule_names" : "",
-    local.mode == "periodic" && local.backfill_periods <= local.lookback_periods ? "refresh.backfill_periods: more than lookback_periods" : "",
-    local.process_delay < 0 || local.process_delay > local.max_delay ? "process_delay_hours: 0-${local.max_delay}" : "",
+    local.process_delay < 0 || local.process_delay > local.max_delay ? "process_delay_hours: 0-${local.max_delay}, got ${local.process_delay}${can(local.s.process_delay_hours) ? "" : " (the default: ${try(local.freq.delay, 12)} plus offset_periods x ${local.h})"}" : "",
+    local.offset_periods > 0 && local.process_delay <= local.offset_hours ? "process_delay_hours: more than ${local.offset_hours} with offset_periods ${local.offset_periods}, or Masthead checks each period before the scheduled query writes it" : "",
     local.severity == null || contains(local.severities, coalesce(local.severity, "-")) ? "" : "severity: one of ${join(", ", local.severities)}",
     length(local.labels) > 64 ? "labels: at most 64" : "",
     join(", ", [for k, v in local.labels : "labels.${k}: keys start with a letter, then up to 62 of a-z 0-9 _ -" if !can(regex("^[a-z][a-z0-9_-]{0,62}$", k))]),
