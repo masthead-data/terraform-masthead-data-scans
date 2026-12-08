@@ -1,0 +1,32 @@
+# Sub-daily scan on a table without a usable date. Snapshot mode: every run measures the table as it is
+# now and writes one row stamped with the period that just closed. History can't be backfilled: the
+# first apply takes one snapshot, so Masthead can create the scan, and results start after 14 periods
+# (3.5 days at 6 hours).
+name: Products snapshot every 6h
+description: Product count and average retail price in thelook_ecommerce.products, every 6 hours
+frequency: EVERY_6_HOURS
+scan_table: products_snapshot
+mode: snapshot
+
+refresh:
+  schedule: every 6 hours from 00:30 to 23:59
+
+series:
+  table_references: [bigquery-public-data.thelook_ecommerce.products]
+  rule_names: [products, avg_retail_price]
+
+# {{period}} is the start of the period that just closed (TIMESTAMP).
+metric:
+  sql: |
+    SELECT
+      'bigquery-public-data.thelook_ecommerce.products' AS table_reference,
+      metric AS rule_name,
+      {{period}} AS `timestamp`,
+      value
+    FROM (
+      SELECT
+        CAST(COUNT(*) AS FLOAT64) AS products,
+        CAST(AVG(retail_price) AS FLOAT64) AS avg_retail_price
+      FROM `bigquery-public-data.thelook_ecommerce.products`
+    )
+    UNPIVOT (value FOR metric IN (products, avg_retail_price))

@@ -1,0 +1,50 @@
+# Tens of thousands of series from one query: units in stock at the end of each day, at four levels at once
+# (distribution center, category, brand, product) through GROUP BY GROUPING SETS. That's about 35,000 series
+# a day, all set by the data: a new product gets its series on its first day, and one that leaves stock
+# stops getting rows, which Masthead reports as missing data. Each level and value is in rule_name, so an
+# incident names the exact center, category, brand or product, and you can drill down from one to the next.
+name: Inventory in stock by center, category, brand and product
+description: Units in stock at the end of each day in thelook_ecommerce.inventory_items, per distribution center, category, brand and product
+frequency: DAILY
+scan_table: inventory_stock_hierarchy
+
+refresh:
+  schedule: every day 01:30
+  lookback_periods: 1                           # stock at the end of a day doesn't change afterwards
+
+# No series list: with this many series, the values come from the data.
+metric:
+  sql: |
+    WITH days AS (
+      SELECT day FROM UNNEST(GENERATE_DATE_ARRAY({{from_date}}, DATE_SUB({{to_date}}, INTERVAL 1 DAY))) AS day
+    ),
+    -- one row per item in stock at the end of each day; GROUPING() needs plain columns, so cast here
+    stock AS (
+      SELECT
+        d.day,
+        CAST(i.product_distribution_center_id AS STRING) AS center,
+        i.product_category AS category,
+        i.product_brand AS brand,
+        CAST(i.product_id AS STRING) AS product
+      FROM `bigquery-public-data.thelook_ecommerce.inventory_items` AS i
+      JOIN days AS d
+        ON i.created_at < TIMESTAMP(DATE_ADD(d.day, INTERVAL 1 DAY))
+        AND (i.sold_at IS NULL OR i.sold_at >= TIMESTAMP(DATE_ADD(d.day, INTERVAL 1 DAY)))
+    )
+    SELECT
+      'bigquery-public-data.thelook_ecommerce.inventory_items' AS table_reference,
+      CONCAT(
+        'units_in_stock | center=', center,
+        IF(GROUPING(category) = 0, CONCAT(' | category=', category), ''),
+        IF(GROUPING(brand) = 0, CONCAT(' | brand=', brand), ''),
+        IF(GROUPING(product) = 0, CONCAT(' | product=', product), '')
+      ) AS rule_name,
+      TIMESTAMP(day) AS `timestamp`,
+      CAST(COUNT(*) AS FLOAT64) AS value
+    FROM stock
+    GROUP BY GROUPING SETS (
+      (day, center),
+      (day, center, category),
+      (day, center, category, brand),
+      (day, center, category, brand, product)
+    )

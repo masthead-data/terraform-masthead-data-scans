@@ -1,0 +1,12 @@
+# Copy to terraform.tfvars and fill in the placeholders.
+
+project                = "<project>"                                           # holds the scan dataset, runs the scheduled queries
+runner_service_account = "<service account>@<project>.iam.gserviceaccount.com" # runs the scheduled queries
+
+# Defaults, change if needed:
+# location   = "US"                  # of the dataset and every source table
+# dataset    = "masthead_dq"
+# managed_by = "masthead-datascans"  # label on every resource and scan table
+# labels     = { team = "<team>" }   # labels on every Masthead scan
+
+# The Masthead API token goes in MASTHEAD_API_TOKEN, never in a file.

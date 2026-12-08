@@ -1,0 +1,32 @@
+# Several metrics on one table: one rule_name per metric, through UNPIVOT. Each metric is its own
+# series with its own learned range, so rows and revenue alert independently.
+name: Order items daily volume
+description: Daily order item rows and revenue (sum of sale_price) in thelook_ecommerce.order_items
+frequency: DAILY
+scan_table: order_items_daily_volume
+
+refresh:
+  schedule: every day 01:30
+  lookback_periods: 3
+
+series:
+  table_references: [bigquery-public-data.thelook_ecommerce.order_items]
+  rule_names: [row_count, revenue]
+
+metric:
+  sql: |
+    SELECT
+      'bigquery-public-data.thelook_ecommerce.order_items' AS table_reference,
+      metric AS rule_name,
+      ts AS `timestamp`,
+      value
+    FROM (
+      SELECT
+        TIMESTAMP_TRUNC(created_at, DAY) AS ts,
+        CAST(COUNT(*) AS FLOAT64) AS row_count,
+        CAST(SUM(sale_price) AS FLOAT64) AS revenue
+      FROM `bigquery-public-data.thelook_ecommerce.order_items`
+      WHERE created_at >= {{from}} AND created_at < {{to}}
+      GROUP BY ts
+    )
+    UNPIVOT (value FOR metric IN (row_count, revenue))

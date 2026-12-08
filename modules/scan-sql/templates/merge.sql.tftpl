@@ -1,0 +1,33 @@
+-- Managed by ${managed_by} (Terraform). Edit the spec, not this query.
+-- The scan table Masthead reads, created on the first run.
+CREATE TABLE IF NOT EXISTS `${target}` (
+  table_reference STRING NOT NULL OPTIONS (description = "Monitored table, project.dataset.table"),
+  rule_name STRING NOT NULL OPTIONS (description = "Metric name"),
+  `timestamp` TIMESTAMP NOT NULL OPTIONS (description = "Start of the period"),
+  value FLOAT64 NOT NULL OPTIONS (description = "Metric value"),
+  lower_threshold FLOAT64 OPTIONS (description = "Threshold scans: incident when the value is below; NULL means no lower limit"),
+  upper_threshold FLOAT64 OPTIONS (description = "Threshold scans: incident when the value is above; NULL means no upper limit"),
+  sensitivity FLOAT64 OPTIONS (description = "Learned-range scans: how far a value may deviate before it is an anomaly"),
+  severity STRING OPTIONS (description = "Incident severity of the series, P1-P5")
+)
+PARTITION BY TIMESTAMP_TRUNC(`timestamp`, DAY)
+CLUSTER BY table_reference, rule_name
+OPTIONS (description = "Masthead data scan table: ${name}", labels = [("managed_by", "${label}")]);
+
+MERGE `${target}` AS t
+USING (
+${select}) AS s
+ON t.table_reference = s.table_reference
+  AND t.rule_name = s.rule_name
+  AND t.`timestamp` = s.`timestamp`
+  AND t.`timestamp` >= ${from}
+WHEN MATCHED AND (t.value != s.value
+    OR t.lower_threshold IS DISTINCT FROM s.lower_threshold
+    OR t.upper_threshold IS DISTINCT FROM s.upper_threshold
+    OR t.sensitivity IS DISTINCT FROM s.sensitivity
+    OR t.severity IS DISTINCT FROM s.severity) THEN
+  UPDATE SET value = s.value, lower_threshold = s.lower_threshold, upper_threshold = s.upper_threshold,
+    sensitivity = s.sensitivity, severity = s.severity
+WHEN NOT MATCHED THEN
+  INSERT (table_reference, rule_name, `timestamp`, value, lower_threshold, upper_threshold, sensitivity, severity)
+  VALUES (s.table_reference, s.rule_name, s.`timestamp`, s.value, s.lower_threshold, s.upper_threshold, s.sensitivity, s.severity);

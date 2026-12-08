@@ -1,0 +1,25 @@
+# Weekly scan: periods start Monday 00:00 UTC (Masthead schedule `0 0 * * MON`), and the scheduled
+# query refreshes the last 2 weeks every Monday morning.
+name: Orders weekly
+description: Weekly (Monday-based) orders in thelook_ecommerce.orders
+frequency: WEEKLY
+scan_table: orders_weekly
+
+refresh:
+  schedule: every monday 02:00
+  lookback_periods: 2
+
+series:
+  table_references: [bigquery-public-data.thelook_ecommerce.orders]
+  rule_names: [weekly_orders]
+
+metric:
+  sql: |
+    SELECT
+      'bigquery-public-data.thelook_ecommerce.orders' AS table_reference,
+      'weekly_orders' AS rule_name,
+      TIMESTAMP(DATE_TRUNC(DATE(created_at), WEEK(MONDAY))) AS `timestamp`,
+      CAST(COUNT(*) AS FLOAT64) AS value
+    FROM `bigquery-public-data.thelook_ecommerce.orders`
+    WHERE created_at >= {{from}} AND created_at < {{to}}
+    GROUP BY `timestamp`

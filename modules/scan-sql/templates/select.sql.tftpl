@@ -1,0 +1,44 @@
+%{ if !has_series ~}
+WITH metric AS (
+${metric}
+)
+SELECT
+  CAST(table_reference AS STRING) AS table_reference,
+  CAST(rule_name AS STRING) AS rule_name,
+  CAST(`timestamp` AS TIMESTAMP) AS `timestamp`,
+  CAST(value AS FLOAT64) AS value,
+%{ if thresholds ~}
+  CAST(lower_threshold AS FLOAT64) AS lower_threshold,
+  CAST(upper_threshold AS FLOAT64) AS upper_threshold,
+%{ else ~}
+  CAST(NULL AS FLOAT64) AS lower_threshold,
+  CAST(NULL AS FLOAT64) AS upper_threshold,
+%{ endif ~}
+  CAST(${sensitivity} AS FLOAT64) AS sensitivity,
+  CAST(${severity} AS STRING) AS severity
+FROM metric
+WHERE value IS NOT NULL
+%{ else ~}
+WITH metric AS (
+${metric}
+),
+-- the monitored series, with their limits, sensitivity and severity. A series without a row in a period stays
+-- missing, so Masthead reports missing data.
+series AS (
+  SELECT * FROM UNNEST(ARRAY<STRUCT<tr STRING, rn STRING, lo FLOAT64, up FLOAT64, sens FLOAT64, sev STRING>>[
+    ${join(",\n    ", series)}
+  ])
+)
+SELECT
+  m.table_reference,
+  m.rule_name,
+  CAST(m.`timestamp` AS TIMESTAMP) AS `timestamp`,
+  CAST(m.value AS FLOAT64) AS value,
+  s.lo AS lower_threshold,
+  s.up AS upper_threshold,
+  s.sens AS sensitivity,
+  s.sev AS severity
+FROM metric AS m
+JOIN series AS s ON s.tr = m.table_reference AND s.rn = m.rule_name
+WHERE m.value IS NOT NULL
+%{ endif ~}

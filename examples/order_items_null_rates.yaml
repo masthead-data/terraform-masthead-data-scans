@@ -1,0 +1,45 @@
+# Fixed limits (type: threshold): NULL rate per column and day, in percent. Masthead opens an incident
+# when a value is above its series' `upper` (or below its `lower`). One series per checked column, each
+# with its own limit and severity.
+name: Order items null rates
+description: Daily share of order items with a NULL product_id, sale_price or status, in percent
+frequency: DAILY
+scan_table: order_items_null_rates
+type: threshold
+severity: P2                                    # Severity of the scan's incidents: P1 (highest) to P5.
+
+refresh:
+  schedule: every day 01:30
+  lookback_periods: 3
+
+series:
+  pairs:
+    - table_reference: bigquery-public-data.thelook_ecommerce.order_items
+      rule_name: null_pct | product_id
+      upper: 0                                  # Any NULL is an incident.
+    - table_reference: bigquery-public-data.thelook_ecommerce.order_items
+      rule_name: null_pct | sale_price
+      upper: 0
+    - table_reference: bigquery-public-data.thelook_ecommerce.order_items
+      rule_name: null_pct | status
+      upper: 1
+      severity: P3                              # Stored on this series' rows; the scan uses its own severity.
+
+metric:
+  sql: |
+    SELECT
+      'bigquery-public-data.thelook_ecommerce.order_items' AS table_reference,
+      CONCAT('null_pct | ', col) AS rule_name,
+      ts AS `timestamp`,
+      value
+    FROM (
+      SELECT
+        TIMESTAMP_TRUNC(created_at, DAY) AS ts,
+        100 * SAFE_DIVIDE(COUNTIF(product_id IS NULL), COUNT(*)) AS product_id,
+        100 * SAFE_DIVIDE(COUNTIF(sale_price IS NULL), COUNT(*)) AS sale_price,
+        100 * SAFE_DIVIDE(COUNTIF(status IS NULL), COUNT(*)) AS status
+      FROM `bigquery-public-data.thelook_ecommerce.order_items`
+      WHERE created_at >= {{from}} AND created_at < {{to}}
+      GROUP BY ts
+    )
+    UNPIVOT (value FOR col IN (product_id, sale_price, status))

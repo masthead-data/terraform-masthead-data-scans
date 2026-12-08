@@ -1,0 +1,37 @@
+# Breakdown inside one table through rule_name: one series per order status, so an incident names the
+# status whose volume moved. Masthead learns each series' normal range (type: analysis, the default).
+name: Orders by status
+description: Daily orders per status in thelook_ecommerce.orders
+frequency: DAILY
+scan_table: orders_by_status                    # -> <project>.<dataset>.orders_by_status
+
+refresh:
+  schedule: every day 01:30                     # After the nightly load; default for DAILY is 01:00.
+  lookback_periods: 3                           # Recompute the last 3 closed days on every run.
+  # backfill_periods: history written when the table is created. Default: what Masthead reads on its first
+  # run (14 days for DAILY), which is also what its first analysis needs.
+
+# The series to monitor: every table x rule combination listed here. A day the query returns no row for
+# a series stays missing, and Masthead reports it as missing data.
+series:
+  table_references: [bigquery-public-data.thelook_ecommerce.orders]
+  rule_names:
+    - orders | status=Complete
+    - orders | status=Shipped
+    - orders | status=Processing
+    - orders | status=Cancelled
+    - orders | status=Returned
+
+# Must return table_reference, rule_name, timestamp, value.
+# {{from_date}} / {{to_date}} (DATE) and {{from}} / {{to}} (TIMESTAMP) bound the closed periods
+# being computed, end exclusive.
+metric:
+  sql: |
+    SELECT
+      'bigquery-public-data.thelook_ecommerce.orders' AS table_reference,
+      CONCAT('orders | status=', status) AS rule_name,
+      TIMESTAMP_TRUNC(created_at, DAY) AS `timestamp`,
+      CAST(COUNT(*) AS FLOAT64) AS value
+    FROM `bigquery-public-data.thelook_ecommerce.orders`
+    WHERE created_at >= {{from}} AND created_at < {{to}}
+    GROUP BY table_reference, rule_name, `timestamp`
